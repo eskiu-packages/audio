@@ -198,10 +198,11 @@ order), and the reverb.
 ## `<audio/decode>`
 
 Sound_load reads a sound file into a Sound: WAV (`<audio/wav>`) and Ogg Vorbis
-(`<audio/ogg>`) on every platform, and on iOS and Android also what the system decodes
-(MP3, AAC / M4A, FLAC; Opus on Android) through its own codecs (native/, built in by
-eskiu-packages/ui apps). A file from the network is downloaded first (ui_fetch, `<fetch>`) and
-loaded from disk.
+(`<audio/ogg>`) on every platform, and where the system's codecs are at hand also what they
+decode (MP3, AAC / M4A, FLAC; Opus on Android): on iOS and Android, and in an
+eskiu-packages/ui app on macOS (Core Audio) and Windows (Media Foundation) (native/, built
+in by ui). A file from the network is downloaded first (ui_fetch, `<fetch>`) and loaded from
+disk.
 
 ```eskiu
 Sound music = sound_load(path)?;
@@ -231,9 +232,10 @@ bytes; the samples are copied, so d can be freed after.
 
 ## `<audio/device>`
 
-Sound output: SDL3 on macOS, Linux and Windows (a program that imports it
-links SDL3; `<audio/wav>` and `<audio/mixer>` alone do not), a RemoteIO audio unit on iOS and
-AAudio on Android (native/, built in by eskiu-packages/ui apps).
+Sound output: a RemoteIO audio unit on iOS, AAudio on Android, and in an
+eskiu-packages/ui app on the desktop the system's own output (Core Audio on macOS, WASAPI on
+Windows; native/, built in by ui); elsewhere on macOS, Linux and Windows SDL3 (a program
+that imports it links SDL3; `<audio/wav>` and `<audio/mixer>` alone do not).
 
 ```eskiu
 AudioDevice out = audio_open(48000)?;

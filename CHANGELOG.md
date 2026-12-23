@@ -4,6 +4,21 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- In an eskiu-packages/ui app on macOS and Windows, `<audio/device>` plays through the
+  system's own output (the default output unit, a WASAPI stream) and `sound_load` reads what
+  the system decodes (MP3, AAC / M4A, FLAC and more: Core Audio, Media Foundation), as on iOS
+  and Android. The package's `ui.toml` links AudioToolbox on macOS and Media Foundation on
+  Windows.
+
+### Changed
+
+- The package brings SDL3 for programs outside a ui app (`[native.SDL3]`, gpu's build of SDL
+  3.4.18): `eskiuc build` fetches it, so it no longer needs installing.
+
 ## [0.4.1] - 2026-11-16
 
 ### Added

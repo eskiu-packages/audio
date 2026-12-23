@@ -3,7 +3,7 @@
 </p>
 
 <h2 align="center">audio</h2>
-<p align="center">Sound for Eskiu: WAV and Ogg Vorbis files, a mixer and output through SDL3.</p>
+<p align="center">Sound for Eskiu: WAV and Ogg Vorbis files, a mixer and output on every desktop and phone.</p>
 <p align="center"><sub>Part of the <a href="https://github.com/eskiu-lang">Eskiu</a> project</sub></p>
 <p align="center">
   <a href="https://eskiu-lang.org">eskiu-lang.org</a> &nbsp;&middot;&nbsp;
@@ -23,7 +23,8 @@
 
 `audio` plays sound from Eskiu programs: games, tools and apps. It reads WAV files in every
 common encoding and Ogg Vorbis files into float samples, mixes any number of them with
-volume, pan, pitch and looping, and sends the mix to the default output device through SDL3.
+volume, pan, pitch and looping, and sends the mix to the default output device (the system's
+own in a ui app, SDL3 in other programs).
 
 - **WAV files.** 8, 16, 24 and 32-bit PCM, 32 and 64-bit float, IMA ADPCM and Microsoft
   ADPCM, mono to 5.1 and more, decoded exactly as ffmpeg decodes them; 16-bit or float
@@ -38,7 +39,7 @@ volume, pan, pitch and looping, and sends the mix to the default output device t
   output depends only on the calls made to it, so it records offline exactly.
 - **Output.** One call keeps the device fed from the mixer, from the program's main loop.
 - **Pure Eskiu where it can be.** `<audio/wav>`, `<audio/ogg>` and `<audio/mixer>` need
-  nothing but the compiler; only `<audio/device>` links SDL3.
+  nothing but the compiler; only `<audio/device>` links SDL3, outside a ui app.
 
 ## Playing a sound
 
@@ -90,14 +91,14 @@ it makes on the spot.
 
 ## Install
 
-The output module needs SDL3 (`brew install sdl3` on macOS, the SDL3 development package of
-your Linux distribution or a build from source, the `SDL3-devel-*-mingw` archive on Windows).
-Then, in an Eskiu package (Eskiu 0.12 or newer):
+In an Eskiu package (Eskiu 0.12 or newer):
 
 ```bash
 eskiuc add audio --git https://github.com/eskiu-packages/audio --rev v0.4.1
-eskiuc build -L/opt/homebrew/lib       # the directory that holds libSDL3
+eskiuc build       # fetches the SDL3 build the package names for this platform
 ```
+
+In an eskiu-packages/ui app the output and the system's decoders are built in instead.
 
 ## License
 
