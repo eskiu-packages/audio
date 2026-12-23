@@ -4,7 +4,7 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.2] - 2026-12-23
 
 ### Added
 
@@ -19,7 +19,7 @@ All notable changes to this package are documented here. The format follows
 - The package brings SDL3 for programs outside a ui app (`[native.SDL3]`, gpu's build of SDL
   3.4.18): `eskiuc build` fetches it, so it no longer needs installing.
 
-## [0.4.1] - 2026-11-16
+## [0.4.1]
 
 ### Added
 
