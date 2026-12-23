@@ -1,6 +1,7 @@
-// device.esk: sound output: SDL3 on macOS, Linux and Windows (a program that imports it
-// links SDL3; <audio/wav> and <audio/mixer> alone do not), a RemoteIO audio unit on iOS and
-// AAudio on Android (native/, built in by eskiu-packages/ui apps).
+// device.esk: sound output: a RemoteIO audio unit on iOS, AAudio on Android, and in an
+// eskiu-packages/ui app on the desktop the system's own output (Core Audio on macOS, WASAPI on
+// Windows; native/, built in by ui); elsewhere on macOS, Linux and Windows SDL3 (a program
+// that imports it links SDL3; <audio/wav> and <audio/mixer> alone do not).
 //
 //     AudioDevice out = audio_open(48000)?;
 //     defer out.close();
@@ -57,7 +58,7 @@ Result<int, string> AudioDevice_pump(*AudioDevice self, *Mixer mixer, int ahead_
     return AudioDevice_write(self, self.scratch, missing);
 }
 
-#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE) || (defined(UI_APP_ID) && (defined(__APPLE__) || defined(_WIN32)))
 extern *void audio_native_open(int rate, int buffer_frames, int mix_with_others, int ignore_silent, int game);
 extern string audio_native_error();
 extern int audio_native_write(*void handle, *float samples, int frames);

@@ -1,8 +1,9 @@
 // decode.esk: sound_load reads a sound file into a Sound: WAV (<audio/wav>) and Ogg Vorbis
-// (<audio/ogg>) on every platform, and on iOS and Android also what the system decodes
-// (MP3, AAC / M4A, FLAC; Opus on Android) through its own codecs (native/, built in by
-// eskiu-packages/ui apps). A file from the network is downloaded first (ui_fetch, <fetch>) and
-// loaded from disk.
+// (<audio/ogg>) on every platform, and where the system's codecs are at hand also what they
+// decode (MP3, AAC / M4A, FLAC; Opus on Android): on iOS and Android, and in an
+// eskiu-packages/ui app on macOS (Core Audio) and Windows (Media Foundation) (native/, built
+// in by ui). A file from the network is downloaded first (ui_fetch, <fetch>) and loaded from
+// disk.
 //
 //     Sound music = sound_load(path)?;
 //     defer music.free();
@@ -15,7 +16,7 @@ import <result>;
 import <audio/wav>;
 import <audio/ogg>;
 
-#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE) || (defined(UI_APP_ID) && (defined(__APPLE__) || defined(_WIN32)))
 extern *float audio_native_decode(string path, *int64 frames, *int channels, *int rate);
 extern string audio_native_error();
 #endif
@@ -38,7 +39,7 @@ bool _sound_ext(string path, string ext) {
 Result<Sound, string> sound_load(string path) {
     if (_sound_ext(path, "wav")) return wav_load(path);
     if (_sound_ext(path, "ogg") || _sound_ext(path, "oga")) return ogg_load(path);
-#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE) || (defined(UI_APP_ID) && (defined(__APPLE__) || defined(_WIN32)))
     int64 frames = 0;
     int channels = 0;
     int rate = 0;
@@ -46,7 +47,7 @@ Result<Sound, string> sound_load(string path) {
     if (data == null) return Err<Sound, string>(audio_native_error());
     return Ok<Sound, string>(Sound{data, (uint64)frames, channels, rate});
 #else
-    return Err<Sound, string>("audio: only WAV and Ogg Vorbis are read on this platform (other formats on iOS and Android)");
+    return Err<Sound, string>("audio: only WAV and Ogg Vorbis are read here (other formats on iOS, Android and in ui apps on macOS and Windows)");
 #endif
 }
 
