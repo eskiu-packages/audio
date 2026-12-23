@@ -1,7 +1,11 @@
-// <audio/device> on iOS: a RemoteIO audio unit pulls stereo float frames from a ring the app
-// fills (audio_native_write). The ring is single producer (the app's thread), single consumer
-// (the render callback), so the callback takes no lock and allocates nothing.
+// <audio/device> on iOS (a RemoteIO audio unit) and macOS (the default output unit; native/macos
+// includes this file): the unit pulls stereo float frames from a ring the app fills
+// (audio_native_write). The ring is single producer (the app's thread), single consumer (the
+// render callback), so the callback takes no lock and allocates nothing.
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
 #import <AVFoundation/AVFoundation.h>
+#endif
 #import <AudioToolbox/AudioToolbox.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -47,7 +51,13 @@ static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const Audio
 
 // The session: mix_with_others lets other apps' sound go on; ignore_silent plays with the
 // ringer switch on silent (the Playback category) instead of muting (Ambient / SoloAmbient).
+// A Mac has no session: its output always mixes.
 static void configure_session(int rate, int mix_with_others, int ignore_silent) {
+#if !TARGET_OS_IPHONE
+    (void)rate;
+    (void)mix_with_others;
+    (void)ignore_silent;
+#else
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionCategory category = ignore_silent ? AVAudioSessionCategoryPlayback
         : (mix_with_others ? AVAudioSessionCategoryAmbient : AVAudioSessionCategorySoloAmbient);
@@ -55,9 +65,10 @@ static void configure_session(int rate, int mix_with_others, int ignore_silent) 
     [session setCategory:category withOptions:options error:nil];
     [session setPreferredSampleRate:rate error:nil];
     [session setActive:YES error:nil];
+#endif
 }
 
-// game (the stream's Android usage) has no iOS counterpart.
+// game (the stream's Android usage) has no Apple counterpart.
 void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ignore_silent, int game) {
     audio_error[0] = 0;
     configure_session(rate, mix_with_others, ignore_silent);
@@ -66,7 +77,11 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
     while (capacity < (uint64_t)buffer_frames) capacity *= 2;
     a->capacity = capacity;
     a->data = calloc(capacity * 2, sizeof(float));
+#if TARGET_OS_IPHONE
     AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple, 0, 0};
+#else
+    AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput, kAudioUnitManufacturer_Apple, 0, 0};
+#endif
     AudioComponent component = AudioComponentFindNext(NULL, &desc);
     OSStatus status = component ? AudioComponentInstanceNew(component, &a->unit) : -1;
     if (status != noErr) { fail("audio: no output unit", status); goto failed; }
@@ -128,7 +143,9 @@ void audio_native_pause(void *handle) {
 void audio_native_resume(void *handle) {
     EskAudio *a = handle;
     if (!a->running) {
+#if TARGET_OS_IPHONE
         [AVAudioSession.sharedInstance setActive:YES error:nil];
+#endif
         if (AudioOutputUnitStart(a->unit) == noErr) a->running = 1;
     }
 }
