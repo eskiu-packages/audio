@@ -4,3 +4,12 @@ version = "0.4.1"
 main = "examples/play.esk"
 
 [deps]
+
+# SDL3 for <audio/device> outside a ui app on macOS, Linux and Windows: the archives
+# eskiu-packages/gpu builds (tools/sdl3_prebuilt.sh there) and publishes as sdl3-3.4.18.
+[native.SDL3]
+linux-arm64 = { url = "https://github.com/eskiu-packages/gpu/releases/download/sdl3-3.4.18/sdl3-3.4.18-linux-arm64.tar.gz", sha256 = "3fefebe38c3cb4f8e917cca5bbf18a1bb2d1fe2eda32595674df75ff9eafe74b" }
+linux-x86_64 = { url = "https://github.com/eskiu-packages/gpu/releases/download/sdl3-3.4.18/sdl3-3.4.18-linux-x86_64.tar.gz", sha256 = "4c05b6ac3d5f0848287821185feb8f6c9153980f3a449e8a434c69a17bf423c6" }
+macos-arm64 = { url = "https://github.com/eskiu-packages/gpu/releases/download/sdl3-3.4.18/sdl3-3.4.18-macos-arm64.tar.gz", sha256 = "204411e4b83ad618770d4c44324d3eb5ec9729cef54912f4916efc54d096ef71" }
+macos-x86_64 = { url = "https://github.com/eskiu-packages/gpu/releases/download/sdl3-3.4.18/sdl3-3.4.18-macos-x86_64.tar.gz", sha256 = "094dac1b3f78f010745ce66a468ef522ba1712a8a623ae5587aac754f889bbc2" }
+windows-x86_64 = { url = "https://github.com/eskiu-packages/gpu/releases/download/sdl3-3.4.18/sdl3-3.4.18-windows-x86_64.tar.gz", sha256 = "6a266b43ff7532278161983b5888ee28ed7addf7d575f862883ed15941a60b06" }
