@@ -1,7 +1,6 @@
 // <audio/device> on iOS (a RemoteIO audio unit) and macOS (the default output unit; native/macos
 // includes this file): the unit pulls stereo float frames from a ring the app fills
-// (audio_native_write). The ring is single producer (the app's thread), single consumer (the
-// render callback), so the callback takes no lock and allocates nothing.
+// (audio_native_write). The ring (../ring.h) takes no lock.
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #import <AVFoundation/AVFoundation.h>
@@ -10,15 +9,14 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../ring.h"
 
 typedef struct {
     AudioUnit unit;
-    float *data;
-    uint64_t capacity;
-    _Atomic uint64_t head;
-    _Atomic uint64_t tail;
-    _Atomic int clear;
-    int running;
+    int rate, mix_with_others, ignore_silent;
+    EskRing ring;
+    int running;   // the app wants sound: an interruption stops the unit, not this
+    CFTypeRef observers;
 } EskAudio;
 
 static char audio_error[256];
@@ -32,20 +30,7 @@ const char *audio_native_error(void) { return audio_error; }
 
 static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *stamp, UInt32 bus,
                        UInt32 frames, AudioBufferList *io) {
-    EskAudio *a = ref;
-    float *out = io->mBuffers[0].mData;
-    uint64_t head = atomic_load_explicit(&a->head, memory_order_acquire);
-    uint64_t tail = atomic_load_explicit(&a->tail, memory_order_relaxed);
-    if (atomic_exchange_explicit(&a->clear, 0, memory_order_acq_rel)) tail = head;
-    uint64_t take = head - tail;
-    if (take > frames) take = frames;
-    for (uint64_t i = 0; i < take; i++) {
-        uint64_t at = ((tail + i) & (a->capacity - 1)) * 2;
-        out[i * 2] = a->data[at];
-        out[i * 2 + 1] = a->data[at + 1];
-    }
-    if (take < frames) memset(out + take * 2, 0, (frames - take) * 8);
-    atomic_store_explicit(&a->tail, tail + take, memory_order_release);
+    ring_read(&((EskAudio *)ref)->ring, io->mBuffers[0].mData, frames);
     return noErr;
 }
 
@@ -68,15 +53,9 @@ static void configure_session(int rate, int mix_with_others, int ignore_silent) 
 #endif
 }
 
-// game (the stream's Android usage) has no Apple counterpart.
-void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ignore_silent, int game) {
-    audio_error[0] = 0;
-    configure_session(rate, mix_with_others, ignore_silent);
-    EskAudio *a = calloc(1, sizeof *a);
-    uint64_t capacity = 1024;
-    while (capacity < (uint64_t)buffer_frames) capacity *= 2;
-    a->capacity = capacity;
-    a->data = calloc(capacity * 2, sizeof(float));
+// Makes the output unit and starts it when the app wants sound; 0 with audio_error set when it
+// cannot.
+static int open_unit(EskAudio *a) {
 #if TARGET_OS_IPHONE
     AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple, 0, 0};
 #else
@@ -84,9 +63,9 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
 #endif
     AudioComponent component = AudioComponentFindNext(NULL, &desc);
     OSStatus status = component ? AudioComponentInstanceNew(component, &a->unit) : -1;
-    if (status != noErr) { fail("audio: no output unit", status); goto failed; }
+    if (status != noErr) { a->unit = NULL; fail("audio: no output unit", status); return 0; }
     AudioStreamBasicDescription format = {0};
-    format.mSampleRate = rate;
+    format.mSampleRate = a->rate;
     format.mFormatID = kAudioFormatLinearPCM;
     format.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
     format.mChannelsPerFrame = 2;
@@ -101,43 +80,88 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
     if (status != noErr) { fail("audio: render callback", status); goto failed; }
     status = AudioUnitInitialize(a->unit);
     if (status != noErr) { fail("audio: initialize", status); goto failed; }
-    status = AudioOutputUnitStart(a->unit);
+    if (a->running) status = AudioOutputUnitStart(a->unit);
     if (status != noErr) { fail("audio: start", status); goto failed; }
-    a->running = 1;
-    return a;
+    return 1;
 failed:
-    if (a->unit) AudioComponentInstanceDispose(a->unit);
-    free(a->data);
-    free(a);
-    return NULL;
+    AudioComponentInstanceDispose(a->unit);
+    a->unit = NULL;
+    return 0;
+}
+
+static void close_unit(EskAudio *a) {
+    if (!a->unit) return;
+    AudioOutputUnitStop(a->unit);
+    AudioUnitUninitialize(a->unit);
+    AudioComponentInstanceDispose(a->unit);
+    a->unit = NULL;
+}
+
+// A call, an alarm or Siri takes the output and stops the unit: it starts again when the system
+// gives it back (which it may not say: then when the app is active again), unless the app paused
+// it. When the media services restart, every unit made before is dead: a new one is made.
+static void watch_session(EskAudio *a) {
+#if TARGET_OS_IPHONE
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    __block int interrupted = 0;
+    void (^again)(void) = ^{
+        interrupted = 0;
+        if (!a->running || !a->unit) return;
+        [AVAudioSession.sharedInstance setActive:YES error:nil];
+        AudioOutputUnitStop(a->unit);
+        AudioOutputUnitStart(a->unit);
+    };
+    id broken = [center addObserverForName:AVAudioSessionInterruptionNotification object:session queue:nil usingBlock:^(NSNotification *note) {
+        NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+        if (type == AVAudioSessionInterruptionTypeBegan) interrupted = 1; else again();
+    }];
+    id active = [center addObserverForName:@"UIApplicationDidBecomeActiveNotification" object:nil queue:nil usingBlock:^(NSNotification *note) {
+        if (interrupted) again();
+    }];
+    id reset = [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:session queue:nil usingBlock:^(NSNotification *note) {
+        close_unit(a);
+        configure_session(a->rate, a->mix_with_others, a->ignore_silent);
+        open_unit(a);
+    }];
+    a->observers = CFBridgingRetain(@[broken, active, reset]);
+#else
+    (void)a;
+#endif
+}
+
+// game (the stream's Android usage) has no Apple counterpart.
+void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ignore_silent, int game) {
+    (void)game;
+    audio_error[0] = 0;
+    configure_session(rate, mix_with_others, ignore_silent);
+    EskAudio *a = calloc(1, sizeof *a);
+    a->rate = rate;
+    a->mix_with_others = mix_with_others;
+    a->ignore_silent = ignore_silent;
+    a->running = 1;
+    ring_open(&a->ring, buffer_frames);
+    if (!open_unit(a)) {
+        free(a->ring.data);
+        free(a);
+        return NULL;
+    }
+    watch_session(a);
+    return a;
 }
 
 int audio_native_write(void *handle, const float *samples, int frames) {
-    EskAudio *a = handle;
-    uint64_t head = atomic_load_explicit(&a->head, memory_order_relaxed);
-    uint64_t tail = atomic_load_explicit(&a->tail, memory_order_acquire);
-    uint64_t room = a->capacity - (head - tail);
-    uint64_t put = (uint64_t)frames < room ? (uint64_t)frames : room;
-    for (uint64_t i = 0; i < put; i++) {
-        uint64_t at = ((head + i) & (a->capacity - 1)) * 2;
-        a->data[at] = samples[i * 2];
-        a->data[at + 1] = samples[i * 2 + 1];
-    }
-    atomic_store_explicit(&a->head, head + put, memory_order_release);
-    return (int)put;
+    return ring_write(&((EskAudio *)handle)->ring, samples, frames);
 }
 
-int audio_native_queued(void *handle) {
-    EskAudio *a = handle;
-    if (atomic_load_explicit(&a->clear, memory_order_acquire)) return 0;
-    return (int)(atomic_load_explicit(&a->head, memory_order_acquire) - atomic_load_explicit(&a->tail, memory_order_acquire));
-}
+int audio_native_queued(void *handle) { return ring_queued(&((EskAudio *)handle)->ring); }
 
-int audio_native_capacity(void *handle) { return (int)((EskAudio *)handle)->capacity; }
+int audio_native_capacity(void *handle) { return (int)((EskAudio *)handle)->ring.capacity; }
 
 void audio_native_pause(void *handle) {
     EskAudio *a = handle;
-    if (a->running) { AudioOutputUnitStop(a->unit); a->running = 0; }
+    if (a->running && a->unit) AudioOutputUnitStop(a->unit);
+    a->running = 0;
 }
 
 void audio_native_resume(void *handle) {
@@ -146,18 +170,20 @@ void audio_native_resume(void *handle) {
 #if TARGET_OS_IPHONE
         [AVAudioSession.sharedInstance setActive:YES error:nil];
 #endif
-        if (AudioOutputUnitStart(a->unit) == noErr) a->running = 1;
+        if (!a->unit || AudioOutputUnitStart(a->unit) == noErr) a->running = 1;
     }
 }
 
-void audio_native_clear(void *handle) { atomic_store_explicit(&((EskAudio *)handle)->clear, 1, memory_order_release); }
+void audio_native_clear(void *handle) { ring_clear(&((EskAudio *)handle)->ring); }
 
 void audio_native_close(void *handle) {
     EskAudio *a = handle;
-    AudioOutputUnitStop(a->unit);
-    AudioUnitUninitialize(a->unit);
-    AudioComponentInstanceDispose(a->unit);
-    free(a->data);
+#if TARGET_OS_IPHONE
+    NSArray *observers = CFBridgingRelease(a->observers);
+    for (id observer in observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
+#endif
+    close_unit(a);
+    free(a->ring.data);
     free(a);
 }
 

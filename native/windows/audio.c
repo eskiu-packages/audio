@@ -2,8 +2,7 @@
 //
 // Output: a WASAPI shared-mode stream (stereo float at the app's rate; Windows converts to the
 // device's format) fed by a thread of its own from a ring the app fills (audio_native_write).
-// The ring is single producer (the app's thread), single consumer (the output thread), as on
-// iOS and Android.
+// The ring (../ring.h) takes no lock, as on iOS and Android.
 //
 // Decoding: Media Foundation's source reader, which reads what Windows has codecs for (MP3,
 // AAC / M4A, WMA, FLAC, WAV), to float frames, one or two channels (the front pair of a file
@@ -21,18 +20,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../ring.h"
 
 typedef struct {
-    float *data;
-    uint64_t capacity;
-    _Atomic uint64_t head;
-    _Atomic uint64_t tail;
-    _Atomic int clear;
+    EskRing ring;
     _Atomic int paused;
     _Atomic int stop;
     int rate;
     HANDLE thread;
     HANDLE ready;
+    int opened;   // a device played, once
     int failed;
 } EskAudio;
 
@@ -46,33 +43,20 @@ const char *audio_native_error(void) { return audio_error; }
 
 // Moves up to `frames` frames from the ring into out; silence for the rest.
 static void take(EskAudio *a, float *out, uint32_t frames) {
-    uint64_t head = atomic_load_explicit(&a->head, memory_order_acquire);
-    uint64_t tail = atomic_load_explicit(&a->tail, memory_order_relaxed);
-    if (atomic_exchange_explicit(&a->clear, 0, memory_order_acq_rel)) tail = head;
-    uint64_t n = head - tail;
-    if (atomic_load_explicit(&a->paused, memory_order_acquire)) n = 0;
-    else if (n > frames) n = frames;
-    for (uint64_t i = 0; i < n; i++) {
-        uint64_t at = ((tail + i) & (a->capacity - 1)) * 2;
-        out[i * 2] = a->data[at];
-        out[i * 2 + 1] = a->data[at + 1];
-    }
-    if (n < frames) memset(out + n * 2, 0, (frames - n) * 8);
-    atomic_store_explicit(&a->tail, tail + n, memory_order_release);
+    if (atomic_load_explicit(&a->paused, memory_order_acquire)) memset(out, 0, (size_t)frames * 8);
+    else ring_read(&a->ring, out, frames);
 }
 
-// The output thread: opens the default device, signals `ready`, then fills the device's
-// buffer each time it asks until `stop`.
-static DWORD WINAPI output_thread(LPVOID arg) {
-    EskAudio *a = arg;
+// Opens the default device, signals `ready`, then fills the device's buffer each time it asks
+// until `stop` (1) or the device goes away (0, also when none could be opened).
+static int play(EskAudio *a) {
     IMMDeviceEnumerator *devices = NULL;
     IMMDevice *device = NULL;
     IAudioClient *client = NULL;
     IAudioRenderClient *render = NULL;
     HANDLE wake = NULL;
-    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    int com = SUCCEEDED(hr);
-    hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&devices);
+    int stopped = 0;
+    HRESULT hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&devices);
     if (FAILED(hr)) { fail("audio: no device enumerator", hr); goto failed; }
     hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, eRender, eConsole, &device);
     if (FAILED(hr)) { fail("audio: no output device", hr); goto failed; }
@@ -97,8 +81,9 @@ static DWORD WINAPI output_thread(LPVOID arg) {
     if (FAILED(hr)) { fail("audio: no render client", hr); goto failed; }
     hr = IAudioClient_Start(client);
     if (FAILED(hr)) { fail("audio: start", hr); goto failed; }
+    a->opened = 1;
     SetEvent(a->ready);
-    while (!atomic_load_explicit(&a->stop, memory_order_acquire)) {
+    while (!(stopped = atomic_load_explicit(&a->stop, memory_order_acquire))) {
         WaitForSingleObject(wake, 200);
         UINT32 padding = 0;
         if (FAILED(IAudioClient_GetCurrentPadding(client, &padding))) break;
@@ -115,18 +100,29 @@ static DWORD WINAPI output_thread(LPVOID arg) {
     IMMDevice_Release(device);
     IMMDeviceEnumerator_Release(devices);
     CloseHandle(wake);
-    if (com) CoUninitialize();
-    return 0;
+    return stopped;
 failed:
-    a->failed = 1;
     if (render) IAudioRenderClient_Release(render);
     if (client) IAudioClient_Release(client);
     if (device) IMMDevice_Release(device);
     if (devices) IMMDeviceEnumerator_Release(devices);
     if (wake) CloseHandle(wake);
+    return 0;
+}
+
+// The output thread. A device that goes away (unplugged, its driver or its format changed) is
+// followed by the default one of then, looked for until there is one.
+static DWORD WINAPI output_thread(LPVOID arg) {
+    EskAudio *a = arg;
+    int com = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+    while (!play(a)) {
+        if (!a->opened) { a->failed = 1; break; }
+        for (int i = 0; i < 10 && !atomic_load_explicit(&a->stop, memory_order_acquire); i++) Sleep(50);
+        if (atomic_load_explicit(&a->stop, memory_order_acquire)) break;
+    }
     if (com) CoUninitialize();
     SetEvent(a->ready);
-    return 1;
+    return 0;
 }
 
 // The options are iOS's and Android's: Windows always mixes, and has no ringer switch.
@@ -136,10 +132,7 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
     (void)game;
     audio_error[0] = 0;
     EskAudio *a = calloc(1, sizeof *a);
-    uint64_t capacity = 1024;
-    while (capacity < (uint64_t)buffer_frames) capacity *= 2;
-    a->capacity = capacity;
-    a->data = calloc(capacity * 2, sizeof(float));
+    ring_open(&a->ring, buffer_frames);
     a->rate = rate;
     a->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     a->thread = CreateThread(NULL, 0, output_thread, a, 0, NULL);
@@ -155,7 +148,7 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
             CloseHandle(a->thread);
         }
         CloseHandle(a->ready);
-        free(a->data);
+        free(a->ring.data);
         free(a);
         return NULL;
     }
@@ -163,34 +156,19 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
 }
 
 int audio_native_write(void *handle, const float *samples, int frames) {
-    EskAudio *a = handle;
-    uint64_t head = atomic_load_explicit(&a->head, memory_order_relaxed);
-    uint64_t tail = atomic_load_explicit(&a->tail, memory_order_acquire);
-    uint64_t room = a->capacity - (head - tail);
-    uint64_t put = (uint64_t)frames < room ? (uint64_t)frames : room;
-    for (uint64_t i = 0; i < put; i++) {
-        uint64_t at = ((head + i) & (a->capacity - 1)) * 2;
-        a->data[at] = samples[i * 2];
-        a->data[at + 1] = samples[i * 2 + 1];
-    }
-    atomic_store_explicit(&a->head, head + put, memory_order_release);
-    return (int)put;
+    return ring_write(&((EskAudio *)handle)->ring, samples, frames);
 }
 
-int audio_native_queued(void *handle) {
-    EskAudio *a = handle;
-    if (atomic_load_explicit(&a->clear, memory_order_acquire)) return 0;
-    return (int)(atomic_load_explicit(&a->head, memory_order_acquire) - atomic_load_explicit(&a->tail, memory_order_acquire));
-}
+int audio_native_queued(void *handle) { return ring_queued(&((EskAudio *)handle)->ring); }
 
-int audio_native_capacity(void *handle) { return (int)((EskAudio *)handle)->capacity; }
+int audio_native_capacity(void *handle) { return (int)((EskAudio *)handle)->ring.capacity; }
 
 // Paused, the output plays silence and keeps what is queued.
 void audio_native_pause(void *handle) { atomic_store_explicit(&((EskAudio *)handle)->paused, 1, memory_order_release); }
 
 void audio_native_resume(void *handle) { atomic_store_explicit(&((EskAudio *)handle)->paused, 0, memory_order_release); }
 
-void audio_native_clear(void *handle) { atomic_store_explicit(&((EskAudio *)handle)->clear, 1, memory_order_release); }
+void audio_native_clear(void *handle) { ring_clear(&((EskAudio *)handle)->ring); }
 
 void audio_native_close(void *handle) {
     EskAudio *a = handle;
@@ -198,7 +176,7 @@ void audio_native_close(void *handle) {
     WaitForSingleObject(a->thread, INFINITE);
     CloseHandle(a->thread);
     CloseHandle(a->ready);
-    free(a->data);
+    free(a->ring.data);
     free(a);
 }
 

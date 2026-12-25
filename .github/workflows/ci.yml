@@ -30,6 +30,8 @@ jobs:
           echo "LD_LIBRARY_PATH=$HOME/sdl3/lib" >> $GITHUB_ENV
       - name: Tests
         run: eskiuc test -L$HOME/sdl3/lib
+      - name: The ring between the app and the output
+        run: cc -O1 -fsanitize=address,undefined tests/ring.c -lpthread -o ring && ./ring
       - name: API reference is current
         run: python3 -I tools/gen_api.py --check
 

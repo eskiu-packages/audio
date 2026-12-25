@@ -4,6 +4,19 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `AudioDevice_clear` drops only what was queued before it: on iOS, Android, macOS and Windows
+  (in a ui app) it also dropped what was written until the output read next, and while paused
+  the room it left was not there. The four share one ring (`native/ring.h`).
+- iOS: sound comes back after a call, an alarm or Siri, and after the system's media services
+  restart; it stayed silent until the app paused and resumed.
+- Windows: when the output goes away (unplugged, its driver or format changed) sound goes on in
+  the new default one; it stayed silent for good.
+- Android: decoding a damaged file fails with a message instead of never ending.
+
 ## [0.4.2] - 2026-12-23
 
 ### Added

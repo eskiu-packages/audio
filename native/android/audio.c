@@ -1,8 +1,7 @@
 // <audio/device> on Android: an AAudio stream pulls stereo float frames from a ring the app
 // fills (audio_native_write). AAudio (Android 8, API 26) is loaded with dlopen, since apps
-// start at API 24; on an older system audio_open fails with a message. The ring is single
-// producer (the app's thread), single consumer (the data callback), so the callback takes no
-// lock and allocates nothing. When the output goes away (headphones unplugged) the stream is
+// start at API 24; on an older system audio_open fails with a message. The ring (../ring.h)
+// takes no lock. When the output goes away (headphones unplugged) the stream is
 // opened again on the new default output.
 #include <dlfcn.h>
 #include <pthread.h>
@@ -11,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../ring.h"
 
 typedef struct AAudioStreamStruct AAudioStream;
 typedef struct AAudioStreamBuilderStruct AAudioStreamBuilder;
@@ -47,11 +47,7 @@ typedef struct {
     int game;
     int running;
     int closed;
-    float *data;
-    uint64_t capacity;
-    _Atomic uint64_t head;
-    _Atomic uint64_t tail;
-    _Atomic int clear;
+    EskRing ring;
 } EskAudio;
 
 static char audio_error[256];
@@ -92,20 +88,7 @@ static int load(void) {
 }
 
 static int32_t pull(AAudioStream *stream, void *user, void *audio, int32_t frames) {
-    EskAudio *a = user;
-    float *out = audio;
-    uint64_t head = atomic_load_explicit(&a->head, memory_order_acquire);
-    uint64_t tail = atomic_load_explicit(&a->tail, memory_order_relaxed);
-    if (atomic_exchange_explicit(&a->clear, 0, memory_order_acq_rel)) tail = head;
-    uint64_t take = head - tail;
-    if (take > (uint64_t)frames) take = (uint64_t)frames;
-    for (uint64_t i = 0; i < take; i++) {
-        uint64_t at = ((tail + i) & (a->capacity - 1)) * 2;
-        out[i * 2] = a->data[at];
-        out[i * 2 + 1] = a->data[at + 1];
-    }
-    if (take < (uint64_t)frames) memset(out + take * 2, 0, ((uint64_t)frames - take) * 8);
-    atomic_store_explicit(&a->tail, tail + take, memory_order_release);
+    ring_read(&((EskAudio *)user)->ring, audio, (uint64_t)frames);
     return 0;
 }
 
@@ -163,16 +146,13 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
     a->rate = rate;
     a->game = game;
     a->running = 1;
-    uint64_t capacity = 1024;
-    while (capacity < (uint64_t)buffer_frames) capacity *= 2;
-    a->capacity = capacity;
-    a->data = calloc(capacity * 2, sizeof(float));
+    ring_open(&a->ring, buffer_frames);
     pthread_mutex_lock(&a->lock);
     int ok = open_stream(a);
     pthread_mutex_unlock(&a->lock);
     if (!ok) {
         pthread_mutex_destroy(&a->lock);
-        free(a->data);
+        free(a->ring.data);
         free(a);
         return NULL;
     }
@@ -180,27 +160,12 @@ void *audio_native_open(int rate, int buffer_frames, int mix_with_others, int ig
 }
 
 int audio_native_write(void *handle, const float *samples, int frames) {
-    EskAudio *a = handle;
-    uint64_t head = atomic_load_explicit(&a->head, memory_order_relaxed);
-    uint64_t tail = atomic_load_explicit(&a->tail, memory_order_acquire);
-    uint64_t room = a->capacity - (head - tail);
-    uint64_t put = (uint64_t)frames < room ? (uint64_t)frames : room;
-    for (uint64_t i = 0; i < put; i++) {
-        uint64_t at = ((head + i) & (a->capacity - 1)) * 2;
-        a->data[at] = samples[i * 2];
-        a->data[at + 1] = samples[i * 2 + 1];
-    }
-    atomic_store_explicit(&a->head, head + put, memory_order_release);
-    return (int)put;
+    return ring_write(&((EskAudio *)handle)->ring, samples, frames);
 }
 
-int audio_native_queued(void *handle) {
-    EskAudio *a = handle;
-    if (atomic_load_explicit(&a->clear, memory_order_acquire)) return 0;
-    return (int)(atomic_load_explicit(&a->head, memory_order_acquire) - atomic_load_explicit(&a->tail, memory_order_acquire));
-}
+int audio_native_queued(void *handle) { return ring_queued(&((EskAudio *)handle)->ring); }
 
-int audio_native_capacity(void *handle) { return (int)((EskAudio *)handle)->capacity; }
+int audio_native_capacity(void *handle) { return (int)((EskAudio *)handle)->ring.capacity; }
 
 void audio_native_pause(void *handle) {
     EskAudio *a = handle;
@@ -218,7 +183,7 @@ void audio_native_resume(void *handle) {
     pthread_mutex_unlock(&a->lock);
 }
 
-void audio_native_clear(void *handle) { atomic_store_explicit(&((EskAudio *)handle)->clear, 1, memory_order_release); }
+void audio_native_clear(void *handle) { ring_clear(&((EskAudio *)handle)->ring); }
 
 void audio_native_close(void *handle) {
     EskAudio *a = handle;
@@ -228,8 +193,8 @@ void audio_native_close(void *handle) {
     pthread_mutex_unlock(&a->lock);
     // A reopen thread already waiting sees `closed`; the handle is kept for it rather than
     // freed under it.
-    free(a->data);
-    a->data = NULL;
+    free(a->ring.data);
+    a->ring.data = NULL;
 }
 
 // Decoding through the NDK's media codecs (libmediandk, loaded with dlopen like AAudio).
@@ -304,7 +269,9 @@ static int load_media(void) {
     return 1;
 }
 
-enum { CODEC_EOS = 4, CODEC_FORMAT_CHANGED = -2, PCM_FLOAT = 4 };
+enum { CODEC_EOS = 4, CODEC_LATER = -1, CODEC_FORMAT_CHANGED = -2, CODEC_BUFFERS_CHANGED = -3, PCM_FLOAT = 4 };
+// A codec that gives nothing for this many turns of 5 ms (10 s) is stuck.
+enum { CODEC_STUCK = 2000 };
 
 // Decodes a whole file the system reads (MP3, AAC / M4A, Ogg Vorbis, Opus, FLAC, WAV) to
 // interleaved float frames, one or two channels, at the file's rate; the caller frees the
@@ -352,7 +319,7 @@ float *audio_native_decode(const char *path, int64_t *frames, int *channels, int
     int keep = out_channels >= 2 ? 2 : 1;
     uint64_t capacity = 1 << 16, have = 0;
     float *data = malloc(capacity * 2 * sizeof(float));
-    int input_done = 0;
+    int input_done = 0, waited = 0, failed = 0;
     for (;;) {
         if (!input_done) {
             ssize_t in = md.dequeue_input(codec, 5000);
@@ -367,7 +334,8 @@ float *audio_native_decode(const char *path, int64_t *frames, int *channels, int
                     md.queue_input(codec, (size_t)in, 0, (size_t)n, (uint64_t)md.sample_time(ex), 0);
                     md.advance(ex);
                 }
-            }
+                waited = 0;
+            } else if (in != CODEC_LATER) { failed = 1; break; }
         }
         CodecBufferInfo info;
         ssize_t out = md.dequeue_output(codec, &info, 5000);
@@ -381,7 +349,11 @@ float *audio_native_decode(const char *path, int64_t *frames, int *channels, int
             keep = out_channels >= 2 ? 2 : 1;
             continue;
         }
+        if (out == CODEC_BUFFERS_CHANGED) continue;
+        // Any other negative answer is the codec's error (a damaged file): it gives no more.
+        if (out < 0 && (out != CODEC_LATER || ++waited > CODEC_STUCK)) { failed = 1; break; }
         if (out < 0) continue;
+        waited = 0;
         size_t size = 0;
         uint8_t *buffer = md.output_buffer(codec, (size_t)out, &size);
         int bytes = encoding == PCM_FLOAT ? 4 : 2;
@@ -406,6 +378,11 @@ float *audio_native_decode(const char *path, int64_t *frames, int *channels, int
     md.codec_stop(codec);
     md.codec_delete(codec);
     md.extractor_delete(ex);
+    if (failed) {
+        free(data);
+        snprintf(audio_error, sizeof audio_error, "audio: cannot decode %s", path);
+        return NULL;
+    }
     *frames = (int64_t)have;
     *channels = keep;
     *rate = out_rate;
