@@ -16,6 +16,7 @@ typedef struct {
     int rate, mix_with_others, ignore_silent;
     EskRing ring;
     int running;   // the app wants sound: an interruption stops the unit, not this
+    int interrupted;   // stopped by the system, to be started again
     CFTypeRef observers;
 } EskAudio;
 
@@ -97,6 +98,16 @@ static void close_unit(EskAudio *a) {
     a->unit = NULL;
 }
 
+// Starts the unit, made again if it is gone; 0 when it cannot.
+static int start_unit(EskAudio *a) {
+#if TARGET_OS_IPHONE
+    [AVAudioSession.sharedInstance setActive:YES error:nil];
+#endif
+    if (!a->unit) return open_unit(a);
+    AudioOutputUnitStop(a->unit);
+    return AudioOutputUnitStart(a->unit) == noErr;
+}
+
 // A call, an alarm or Siri takes the output and stops the unit: it starts again when the system
 // gives it back (which it may not say: then when the app is active again), unless the app paused
 // it. When the media services restart, every unit made before is dead: a new one is made.
@@ -104,25 +115,19 @@ static void watch_session(EskAudio *a) {
 #if TARGET_OS_IPHONE
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     AVAudioSession *session = AVAudioSession.sharedInstance;
-    __block int interrupted = 0;
-    void (^again)(void) = ^{
-        interrupted = 0;
-        if (!a->running || !a->unit) return;
-        [AVAudioSession.sharedInstance setActive:YES error:nil];
-        AudioOutputUnitStop(a->unit);
-        AudioOutputUnitStart(a->unit);
-    };
+    // Still interrupted when the system refuses to start it, as it may in the background.
+    void (^again)(void) = ^{ a->interrupted = a->running && !start_unit(a); };
     id broken = [center addObserverForName:AVAudioSessionInterruptionNotification object:session queue:nil usingBlock:^(NSNotification *note) {
         NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
-        if (type == AVAudioSessionInterruptionTypeBegan) interrupted = 1; else again();
+        if (type == AVAudioSessionInterruptionTypeBegan) a->interrupted = 1; else again();
     }];
     id active = [center addObserverForName:@"UIApplicationDidBecomeActiveNotification" object:nil queue:nil usingBlock:^(NSNotification *note) {
-        if (interrupted) again();
+        if (a->interrupted) again();
     }];
     id reset = [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:session queue:nil usingBlock:^(NSNotification *note) {
         close_unit(a);
         configure_session(a->rate, a->mix_with_others, a->ignore_silent);
-        open_unit(a);
+        a->interrupted = !open_unit(a);
     }];
     a->observers = CFBridgingRetain(@[broken, active, reset]);
 #else
@@ -166,12 +171,9 @@ void audio_native_pause(void *handle) {
 
 void audio_native_resume(void *handle) {
     EskAudio *a = handle;
-    if (!a->running) {
-#if TARGET_OS_IPHONE
-        [AVAudioSession.sharedInstance setActive:YES error:nil];
-#endif
-        if (!a->unit || AudioOutputUnitStart(a->unit) == noErr) a->running = 1;
-    }
+    if (a->running && !a->interrupted) return;
+    a->running = 1;
+    a->interrupted = !start_unit(a);
 }
 
 void audio_native_clear(void *handle) { ring_clear(&((EskAudio *)handle)->ring); }

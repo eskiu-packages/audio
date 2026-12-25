@@ -12,7 +12,8 @@ All notable changes to this package are documented here. The format follows
   (in a ui app) it also dropped what was written until the output read next, and while paused
   the room it left was not there. The four share one ring (`native/ring.h`).
 - iOS: sound comes back after a call, an alarm or Siri, and after the system's media services
-  restart; it stayed silent until the app paused and resumed.
+  restart; it stayed silent until the app paused and resumed. `resume`
+  during a call, or a start the system refuses, is tried again when it gives the output back.
 - Windows: when the output goes away (unplugged, its driver or format changed) sound goes on in
   the new default one; it stayed silent for good.
 - Android: decoding a damaged file fails with a message instead of never ending.
