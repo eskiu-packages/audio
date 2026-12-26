@@ -1,4 +1,4 @@
 # eskiu.lock: written by eskiuc (eskiuc fetch updates it); do not edit.
 audio	path	../..
 tone	root	.
-ui	git	https://github.com/eskiu-packages/ui	v0.8.1	ab513021490ce6c94a1b90988b6916075c98a873
+ui	git	https://github.com/eskiu-packages/ui	v0.9.0	7650ada8718e3b7cdce2ff4c2ba3d78efd7f8d3f
