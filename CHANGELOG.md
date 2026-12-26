@@ -6,6 +6,8 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-25
+
 ### Fixed
 
 - `AudioDevice_clear` drops only what was queued before it: on iOS, Android, macOS and Windows
@@ -18,7 +20,7 @@ All notable changes to this package are documented here. The format follows
   the new default one; it stayed silent for good.
 - Android: decoding a damaged file fails with a message instead of never ending.
 
-## [0.4.2] - 2026-12-23
+## [0.4.2]
 
 ### Added
 

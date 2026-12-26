@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/eskiu-packages/audio/actions/workflows/ci.yml?query=branch%3Adevelop"><img src="https://github.com/eskiu-packages/audio/actions/workflows/ci.yml/badge.svg?branch=develop" alt="CI"></a>
-  <img src="https://img.shields.io/badge/version-0.4.2-6448d4" alt="Version 0.4.2">
+  <img src="https://img.shields.io/badge/version-0.4.3-6448d4" alt="Version 0.4.3">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 </p>
 
@@ -97,7 +97,7 @@ it makes on the spot.
 In an Eskiu package (Eskiu 0.12 or newer):
 
 ```bash
-eskiuc add audio --git https://github.com/eskiu-packages/audio --rev v0.4.1
+eskiuc add audio --git https://github.com/eskiu-packages/audio --rev v0.4.3
 eskiuc build       # fetches the SDL3 build the package names for this platform
 ```
 
